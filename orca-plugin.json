@@ -1,9 +1,15 @@
 {
   "manifestVersion": 2,
-  "id": "orca-cloud-progress",
+  "id": "cloud-progress",
   "name": "云端任务进度",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Orca 常驻状态栏与右侧边栏云端任务进度看板：实时心跳、同项目多版本合并、关键产出物中文解释、HTML/视频/图片/Markdown 直开 Orca 内置标签页、持久化确认已审与一键跳回原对话。",
+  "author": {
+    "name": "kingkk469",
+    "url": "https://github.com/kingkk469"
+  },
+  "repository": "https://github.com/kingkk469/orca-cloud-progress",
+  "license": "MIT",
   "engines": {
     "orca": ">=1.4.248"
   },
@@ -13,7 +19,7 @@
   "contributes": {
     "panels": [
       {
-        "id": "orca-cloud-progress",
+        "id": "cloud-progress",
         "title": "云端任务进度",
         "icon": "cloud",
         "entry": "src/panel.tsx",

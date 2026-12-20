@@ -1,8 +1,8 @@
-# Orca 云端任务进度（`orca-cloud-progress`）
+# 云端任务进度（`kingkk469.cloud-progress`）
 
 > 派给云端 AI 或渲染机的长任务，最折磨人的从来不是等，而是**压根不知道它有没有开始干、干到哪一步、产出的一堆文件里哪个才是给你看的**。
 
-**`orca-cloud-progress`** 是一个常驻在 **Orca 右侧边栏 + 右下角状态栏** 的开源原生插件。整体交互**参考了 Claude 的任务分组与步骤提示方式**（可折叠状态分组 + 勾选/进行中步骤清单 + 底部实时状态心跳），并结合自己每天跑云端写稿、视频渲染的实际痛点做了几项实用优化，让所有异步任务在 Orca 里一眼看清、直接验收闭环。
+**`cloud-progress`**（仓库 `kingkk469/orca-cloud-progress`）是一个常驻在 **Orca 右侧边栏 + 右下角状态栏** 的开源原生插件。整体交互**参考了 Claude 的任务分组与步骤提示方式**（可折叠状态分组 + 勾选/进行中步骤清单 + 底部实时状态心跳），并结合自己每天跑云端写稿、视频渲染的实际痛点做了几项实用优化，让所有异步任务在 Orca 里一眼看清、直接验收闭环。
 
 ### 实机效果一览
 
@@ -46,12 +46,14 @@
 ### 方式一：直接从 GitHub 安装到 Orca
 
 ```bash
-# 1. 先检查插件内容并获取授权指纹
-orca plugin inspect https://github.com/kingkk469/orca-cloud-progress
+# 1. 先执行安装，Orca 会列出该插件申请的权限清单与专属授权指纹（此时尚未写入任何文件）
+orca plugin install https://github.com/kingkk469/orca-cloud-progress
 
-# 2. 使用上一步打印的指纹安装并启用
+# 2. 确认权限无误后，按上一步提示带上 --approve <fingerprint> 完成安装并启用
 orca plugin install https://github.com/kingkk469/orca-cloud-progress --approve <fingerprint>
 ```
+
+> 也可直接使用简写：`orca plugin install kingkk469/orca-cloud-progress`。本插件同时已提交至 Orca 社区插件目录（`https://www.onorca.dev/plugins/kingkk469/orca-cloud-progress`），收录通过后也可在 Orca **Settings → Plugins** 中直接搜索安装。
 
 ### 方式二：本地开发调试
 

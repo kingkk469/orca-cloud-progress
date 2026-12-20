@@ -71,7 +71,11 @@ async function handleOpenPath(targetPath: string, kind: 'dir' | 'file', label?: 
     return
   }
   try {
-    const res = await plugin.request('bridge.openPath', { path: targetPath, kind, label })
+    const res = await plugin.request('bridge.openPath', {
+      path: targetPath,
+      kind,
+      ...(label !== undefined ? { label } : {})
+    })
     set(feedback, { tone: res.ok ? 'success' : 'danger', text: res.message })
   } catch (err) {
     set(feedback, { tone: 'danger', text: `打开失败：${err instanceof Error ? err.message : String(err)}` })
@@ -80,7 +84,10 @@ async function handleOpenPath(targetPath: string, kind: 'dir' | 'file', label?: 
 
 async function handleOpenUrlInOrca(url: string, title?: string): Promise<void> {
   try {
-    const res = await plugin.request('bridge.openUrlInOrca', { url, title })
+    const res = await plugin.request('bridge.openUrlInOrca', {
+      url,
+      ...(title !== undefined ? { title } : {})
+    })
     set(feedback, { tone: res.ok ? 'success' : 'danger', text: res.message })
   } catch (err) {
     set(feedback, { tone: 'danger', text: `打开失败：${err instanceof Error ? err.message : String(err)}` })
