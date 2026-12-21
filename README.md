@@ -53,7 +53,7 @@ orca plugin install https://github.com/kingkk469/orca-cloud-progress
 orca plugin install https://github.com/kingkk469/orca-cloud-progress --approve <fingerprint>
 ```
 
-> 也可直接使用简写：`orca plugin install kingkk469/orca-cloud-progress`。本插件同时已提交至 Orca 社区插件目录（`https://www.onorca.dev/plugins/kingkk469/orca-cloud-progress`），收录通过后也可在 Orca **Settings → Plugins** 中直接搜索安装。
+> 也可直接使用简写：`orca plugin install kingkk469/orca-cloud-progress`。本插件**已正式收录至 Orca 官方社区插件目录**：[https://www.onorca.dev/plugins/kingkk469.cloud-progress](https://www.onorca.dev/plugins/kingkk469.cloud-progress)（`v1.0.1`），也可在 Orca **Settings → Plugins** 中直接搜索安装。
 
 ### 方式二：本地开发调试
 
