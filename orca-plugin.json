@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "cloud-progress",
   "name": "云端任务进度",
-  "version": "1.0.1",
-  "description": "Orca 常驻状态栏与右侧边栏云端任务进度看板：实时心跳、同项目多版本合并、关键产出物中文解释、HTML/视频/图片/Markdown 直开 Orca 内置标签页、持久化确认已审与一键跳回原对话。",
+  "version": "1.1.0",
+  "description": "Orca 常驻状态栏与右侧边栏云端任务进度看板：实时心跳、同项目多版本合并、关键产出物中文解释、HTML/视频/图片/Markdown 直开 Orca 内置标签页、持久化确认已审、一键跳回原对话，以及底部「Orca 消息与提醒」聚合栏（支持单条 × 瞬时消掉、全部已读与一键清空）。",
   "author": {
     "name": "kingkk469",
     "url": "https://github.com/kingkk469"

@@ -136,3 +136,73 @@ test('supports markReviewed without upload, jump to origin, and optional feedbac
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.refusals, [])
 })
+
+test('renders Orca notices section with expand, jump, mark-read, optimistic dismiss, and clear', async () => {
+  const markedRead: number[] = []
+  const dismissed: string[] = []
+  const cleared: number[] = []
+  const openedTargets: string[] = []
+  const snapWithNotices: BoardSnapshot = {
+    ...SAMPLE_SNAPSHOT,
+    notices: {
+      unreadCount: 1,
+      readAt: 0,
+      updatedAt: '2026-12-25T09:00:00+08:00',
+      items: [
+        {
+          id: 'inbox:n1',
+          source: 'inbox',
+          kind: 'reminder',
+          sourceLabel: 'Orca 提醒',
+          title: '事项 #12 更新：今日发布清单待确认',
+          detail: '简短摘要',
+          body: '完整的提醒正文：包含第 1 项与第 2 项具体待办。',
+          at: 1_798_160_000_000,
+          unread: true,
+          workspaceId: 'ws-video',
+          workspaceName: 'video-demo'
+        }
+      ]
+    }
+  }
+  const host = mockHost({
+    requests: {
+      'bridge.snapshot': () => snapWithNotices,
+      'bridge.markNoticesRead': (input?: { at?: number }) => {
+        markedRead.push(input?.at ?? 0)
+        return { ok: true, message: '已全部标为已读' }
+      },
+      'bridge.dismissNotice': (input: { id: string }) => {
+        dismissed.push(input.id)
+        return { ok: true, message: '已消掉这条提醒' }
+      },
+      'bridge.clearNotices': (input?: { at?: number }) => {
+        cleared.push(input?.at ?? 0)
+        return { ok: true, message: '已清空当前提醒' }
+      },
+      'bridge.openNoticeTarget': (input: { id: string }) => {
+        openedTargets.push(input.id)
+        return { ok: true, message: '已打开工作区：video-demo' }
+      }
+    }
+  })
+
+  view = await mount(panel, { host })
+  await view.press({ text: '展开全文' })
+  await view.press({ text: '去查看' })
+  await view.press({ text: '全部已读' })
+  await view.press({ label: '消掉这条提醒' })
+
+  assert.deepEqual(openedTargets, ['inbox:n1'])
+  assert.deepEqual(dismissed, ['inbox:n1'])
+  assert.equal(markedRead.length, 1)
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.refusals, [])
+
+  await view.unmount()
+  view = await mount(panel, { host })
+  await view.press({ text: '清空' })
+  assert.equal(cleared.length, 1)
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.refusals, [])
+})

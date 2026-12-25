@@ -36,6 +36,13 @@
 4. **直接在 Orca 内置标签页里打开，审完即走**
    - 点击 HTML、MP4 视频、图片或 Markdown，直接在 Orca 自己的标签页里预览（同一文件重复点击自动切回已有标签），不用在 Chrome、播放器和文件夹之间来回跳。
    - 满意直接点「**满意·确认已审**」（持久化保存，重启不丢），不满意才展开意见框原地发回原对话，或一键「**跳到原项目/对话**」。
+5. **v1.1.0 新增：底部「Orca 消息与提醒」聚合栏（免新增权限）**
+   - 针对左下角弹窗一闪而过、回头找不到内容的问题，在「已完成 / 空闲」下方新增可折叠聚合栏，集中显示：
+     - **工作区状态变化**（复用已有 `workspace:read`）：等审批/输入、刚跑完、新增未读，状态恢复后自动消掉过时提醒；
+     - **Orca 收件箱消息**（`orca orchestration inbox`）：事项提醒/追问、子任务完成（白名单目录内的报告可直接点开）、交接与代理消息，支持展开全文；
+     - **定时任务记录**（`orca automations runs`）：每日自动化执行状态与失败异常。
+   - 支持**单条 `×` 瞬时消掉**（本地乐观更新 + 内存缓存推送，零 CLI/HTTP 阻塞）、**全部已读** 与 **一键清空**（持久化过滤，仅之后的新提醒会再出现）。
+   - *边界说明*：Orca Host API 1.10 暂未开放临时弹窗（toast）的原始历史列表接口，因此聚合上述官方只读来源，且保持免重授权（`needsReconsent: false`）。
 
 ---
 
@@ -53,7 +60,7 @@ orca plugin install https://github.com/kingkk469/orca-cloud-progress
 orca plugin install https://github.com/kingkk469/orca-cloud-progress --approve <fingerprint>
 ```
 
-> 也可直接使用简写：`orca plugin install kingkk469/orca-cloud-progress`。本插件**已正式收录至 Orca 官方社区插件目录**：[https://www.onorca.dev/plugins/kingkk469.cloud-progress](https://www.onorca.dev/plugins/kingkk469.cloud-progress)（`v1.0.1`），也可在 Orca **Settings → Plugins** 中直接搜索安装。
+> 也可直接使用简写：`orca plugin install kingkk469/orca-cloud-progress`。本插件**已正式收录至 Orca 官方社区插件目录**：[https://www.onorca.dev/plugins/kingkk469.cloud-progress](https://www.onorca.dev/plugins/kingkk469.cloud-progress)，也可在 Orca **Settings → Plugins** 中直接搜索安装（最新版源码标签 `v1.1.0`）。
 
 ### 方式二：本地开发调试
 

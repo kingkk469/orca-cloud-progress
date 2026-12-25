@@ -22,15 +22,18 @@ import {
   Stack,
   Text,
   Textarea,
-  type PanelContext
+  type PanelContext,
+  type Tone
 } from 'orca'
-import type { BoardSnapshot, BridgeCard, StepItem, TaskGroup } from './protocol'
+import type { BoardSnapshot, BridgeCard, OrcaNoticeFeed, OrcaNoticeItem, StepItem, TaskGroup } from './protocol'
 
 const snapshot = atom<BoardSnapshot | null>(null)
 const loading = atom(false)
 const busyAction = atom(false)
 const searchQuery = atom('')
 const feedbackDraft = atom('')
+const expandedNotices = atom<Record<string, boolean>>({})
+const showAllNotices = atom(false)
 const selectedJob = atom<string | null>('bridge.selectedJob', null, { persist: 'plugin' })
 const feedback = atom<{ tone: 'success' | 'danger' | 'neutral'; text: string } | null>(null)
 
@@ -180,6 +183,255 @@ async function handleSendFeedback(card: BridgeCard): Promise<void> {
 
 function handleOpenExternal(url: string): void {
   void shell.openExternal(url)
+}
+
+async function handleMarkNoticesRead(feed?: OrcaNoticeFeed): Promise<void> {
+  if (!feed || feed.unreadCount === 0) return
+  const prev = read(snapshot)
+  const newestAt = feed.items.reduce((max, x) => Math.max(max, x.at), Date.now())
+  if (prev?.notices) {
+    set(snapshot, {
+      ...prev,
+      notices: {
+        ...prev.notices,
+        readAt: Math.max(prev.notices.readAt, newestAt),
+        unreadCount: 0,
+        items: prev.notices.items.map((x) => ({ ...x, unread: false }))
+      }
+    })
+  }
+  try {
+    const res = await plugin.request('bridge.markNoticesRead', { at: newestAt })
+    if (!res.ok) {
+      if (prev) set(snapshot, prev)
+      set(feedback, { tone: 'danger', text: res.message })
+    }
+  } catch (err) {
+    if (prev) set(snapshot, prev)
+    set(feedback, { tone: 'danger', text: `操作失败：${err instanceof Error ? err.message : String(err)}` })
+  }
+}
+
+async function handleDismissNotice(id: string): Promise<void> {
+  const prev = read(snapshot)
+  if (prev?.notices) {
+    const nextItems = prev.notices.items.filter((x) => x.id !== id)
+    set(snapshot, {
+      ...prev,
+      notices: {
+        ...prev.notices,
+        items: nextItems,
+        unreadCount: nextItems.filter((x) => x.unread).length
+      }
+    })
+  }
+  try {
+    const res = await plugin.request('bridge.dismissNotice', { id })
+    if (!res.ok) {
+      if (prev) set(snapshot, prev)
+      set(feedback, { tone: 'danger', text: res.message })
+    }
+  } catch (err) {
+    if (prev) set(snapshot, prev)
+    set(feedback, { tone: 'danger', text: `操作失败：${err instanceof Error ? err.message : String(err)}` })
+  }
+}
+
+async function handleClearNotices(feed?: OrcaNoticeFeed): Promise<void> {
+  if (!feed || feed.items.length === 0) return
+  const prev = read(snapshot)
+  const newestAt = feed.items.reduce((max, x) => Math.max(max, x.at), Date.now())
+  if (prev?.notices) {
+    set(snapshot, {
+      ...prev,
+      notices: {
+        ...prev.notices,
+        readAt: Math.max(prev.notices.readAt, newestAt),
+        unreadCount: 0,
+        items: []
+      }
+    })
+  }
+  try {
+    const res = await plugin.request('bridge.clearNotices', { at: newestAt })
+    if (!res.ok) {
+      if (prev) set(snapshot, prev)
+      set(feedback, { tone: 'danger', text: res.message })
+    }
+  } catch (err) {
+    if (prev) set(snapshot, prev)
+    set(feedback, { tone: 'danger', text: `操作失败：${err instanceof Error ? err.message : String(err)}` })
+  }
+}
+
+async function handleOpenNoticeTarget(item: OrcaNoticeItem): Promise<void> {
+  try {
+    const res = await plugin.request('bridge.openNoticeTarget', {
+      id: item.id,
+      ...(item.workspaceId && { workspaceId: item.workspaceId }),
+      ...(item.workspaceName && { workspaceName: item.workspaceName }),
+      ...(item.chatId && { chatId: item.chatId }),
+      ...(item.terminalId && { terminalId: item.terminalId }),
+      ...(item.originBot && { originBot: item.originBot })
+    })
+    set(feedback, { tone: res.ok ? 'success' : 'danger', text: res.message })
+  } catch (err) {
+    set(feedback, { tone: 'danger', text: `跳转失败：${err instanceof Error ? err.message : String(err)}` })
+  }
+}
+
+function toggleNoticeExpanded(id: string): void {
+  const prev = read(expandedNotices)
+  set(expandedNotices, { ...prev, [id]: !prev[id] })
+}
+
+function toneForNoticeKind(kind: OrcaNoticeItem['kind']): Tone {
+  if (kind === 'attention') return 'danger'
+  if (kind === 'reminder') return 'warning'
+  if (kind === 'automation') return 'accent'
+  if (kind === 'message') return 'success'
+  return 'neutral'
+}
+
+function OrcaNoticesSection({
+  feed,
+  query
+}: {
+  feed: OrcaNoticeFeed
+  query: string
+}) {
+  const expanded = read(expandedNotices)
+  const showAll = read(showAllNotices)
+  const q = query.trim().toLowerCase()
+  const matched = q
+    ? feed.items.filter((it) =>
+        `${it.title} ${it.detail} ${it.body || ''} ${it.sourceLabel} ${it.workspaceName || ''}`
+          .toLowerCase()
+          .includes(q)
+      )
+    : feed.items
+
+  const limit = showAll || q ? matched.length : 8
+  const visible = matched.slice(0, limit)
+  const title = matched.length === 0 ? 'Orca 消息与提醒' : `Orca 消息与提醒 · ${matched.length}`
+
+  return (
+    <Collapsible title={title} defaultOpen={true}>
+      <Stack gap="xs">
+        <Row justify="between" align="center" gap="xs">
+          <Text size="xs" muted>
+            {matched.length === 0
+              ? '已清空，有新提醒会自动出现'
+              : feed.unreadCount > 0
+                ? `${feed.unreadCount} 条未读，点 × 可单条消掉`
+                : '点 × 可单条消掉'}
+          </Text>
+          <Row gap="xs" align="center">
+            {feed.unreadCount > 0 ? (
+              <Button size="xs" variant="ghost" onPress={() => handleMarkNoticesRead(feed)}>
+                全部已读
+              </Button>
+            ) : null}
+            {feed.items.length > 0 ? (
+              <Button
+                size="xs"
+                variant="ghost"
+                tooltip="清空当前列表，只保留之后的新提醒"
+                onPress={() => handleClearNotices(feed)}
+              >
+                清空
+              </Button>
+            ) : null}
+          </Row>
+        </Row>
+
+        {feed.error ? (
+          <Text size="xs" tone="warning">
+            部分消息读取失败：{feed.error}
+          </Text>
+        ) : null}
+
+        {visible.length === 0 ? (
+          <Text size="xs" muted>
+            {q ? '没有匹配的 Orca 消息或提醒' : '当前很干净，暂无待看提醒'}
+          </Text>
+        ) : (
+          <Stack gap="xs">
+            {visible.map((item) => {
+              const isExpanded = Boolean(expanded[item.id])
+              const canJump = Boolean(item.workspaceId || item.chatId || item.terminalId || item.workspaceName)
+              const hasMore = Boolean(item.body && item.body !== item.detail)
+              return (
+                <Box
+                  key={item.id}
+                  border={true}
+                  radius="md"
+                  padding="xs"
+                  background={item.unread ? 'card' : 'muted'}
+                >
+                  <Stack gap="xs">
+                    <Row justify="between" align="center" gap="xs">
+                      <Badge tone={item.unread ? toneForNoticeKind(item.kind) : 'neutral'}>{item.sourceLabel}</Badge>
+                      <Row gap="xs" align="center">
+                        <RelativeTime at={item.at} muted />
+                        <IconButton
+                          icon="close"
+                          label="消掉这条提醒"
+                          tooltip="消掉这条提醒"
+                          size="xs"
+                          variant="ghost"
+                          onPress={() => handleDismissNotice(item.id)}
+                        />
+                      </Row>
+                    </Row>
+
+                    <Text size="xs" weight={item.unread ? 'semibold' : 'regular'} muted={!item.unread} truncate={!isExpanded}>
+                      {item.title}
+                    </Text>
+
+                    <Text size="xs" muted>
+                      {isExpanded && item.body ? item.body : item.detail}
+                    </Text>
+
+                    {canJump || hasMore || item.reportPath ? (
+                      <Row gap="xs" wrap>
+                        {canJump ? (
+                          <Button size="xs" variant="outline" icon="link" onPress={() => handleOpenNoticeTarget(item)}>
+                            去查看
+                          </Button>
+                        ) : null}
+                        {item.reportPath ? (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            icon="file-text"
+                            onPress={() => handleOpenPath(item.reportPath!, 'file', item.title)}
+                          >
+                            看报告
+                          </Button>
+                        ) : null}
+                        {hasMore ? (
+                          <Button size="xs" variant="ghost" onPress={() => toggleNoticeExpanded(item.id)}>
+                            {isExpanded ? '收起全文' : '展开全文'}
+                          </Button>
+                        ) : null}
+                      </Row>
+                    ) : null}
+                  </Stack>
+                </Box>
+              )
+            })}
+          </Stack>
+        )}
+
+        {!q && matched.length > 8 ? (
+          <Button size="xs" variant="ghost" onPress={() => set(showAllNotices, !showAll)}>
+            {showAll ? '只看最近 8 条' : `展开全部 ${matched.length} 条`}
+          </Button>
+        ) : null}
+      </Stack>
+    </Collapsible>
+  )
 }
 
 export function setup(ctx: PanelContext): void {
@@ -649,6 +901,13 @@ export default function Panel() {
           })}
         </Stack>
       )}
+
+      {data.notices ? (
+        <>
+          <Separator />
+          <OrcaNoticesSection feed={data.notices} query={query} />
+        </>
+      ) : null}
     </Stack>
   )
 }

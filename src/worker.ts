@@ -7,7 +7,18 @@ import path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { createDemoSnapshot } from './demo'
 import { applyReviewState, normalizeFromApi, normalizeFromJobsJson, type ReviewRecord } from './normalize'
-import type { ActionResult, BoardSnapshot, FeedbackInput, JumpOriginInput } from './protocol'
+import {
+  MAX_DISMISSED_IDS,
+  NOTICES_STORAGE_KEY,
+  buildNoticeFeed,
+  detectWorkspaceNotices,
+  normalizeAutomationNotices,
+  normalizeInboxNotices,
+  parseNoticeStore,
+  type NoticeStoreState,
+  type RawWorkspaceRow
+} from './notices'
+import type { ActionResult, BoardSnapshot, FeedbackInput, JumpOriginInput, OrcaNoticeFeed, OrcaNoticeItem } from './protocol'
 
 export const DEFAULT_BOARD_API = 'http://127.0.0.1:7790/api/board'
 export const STATUS_BAR_ID = 'cloud-progress-status'
@@ -24,6 +35,8 @@ export interface WorkerDeps {
   runRetryJob?: (job: string, apiUrl: string) => Promise<ActionResult>
   enableWatcher?: boolean
   pollIntervalMs?: number
+  enableNoticesCli?: boolean
+  noticesCacheMs?: number
 }
 
 const PROJECT_BOT_ALIASES = new Set(['', 'project', 'worktree', 'session', 'workspace', '项目区'])
@@ -525,11 +538,19 @@ export function createActivator(deps: WorkerDeps = {}) {
     const retryRunner = deps.runRetryJob ?? defaultRunRetryJob
     const enableWatcher = deps.enableWatcher ?? true
     const pollIntervalMs = deps.pollIntervalMs ?? 15000
+    const enableNoticesCli = deps.enableNoticesCli ?? true
+    const noticesCacheMs = deps.noticesCacheMs ?? 25_000
 
     let lastDigest = ''
     let lastBoardOnline = false
+    let lastSnapshot: BoardSnapshot | null = null
     let knownPendingKeys = new Set<string>()
     let initializedNotify = false
+    let cachedInboxItems: OrcaNoticeItem[] = []
+    let cachedAutomationItems: OrcaNoticeItem[] = []
+    let lastCliNoticesAt = 0
+    let lastNoticeError: string | undefined
+    let cliNoticesInFlight: Promise<void> | null = null
     let watcher: FSWatcher | null = null
     let watchedPath = ''
     let debounceTimer: ReturnType<typeof setTimeout> | null = null
@@ -549,6 +570,88 @@ export function createActivator(deps: WorkerDeps = {}) {
 
     async function saveReviewRecords(records: Record<string, ReviewRecord>): Promise<void> {
       await orca.storage.set(REVIEW_STORAGE_KEY, records as any)
+    }
+
+    async function loadNoticeStore(): Promise<NoticeStoreState> {
+      try {
+        const raw = await orca.storage.get(NOTICES_STORAGE_KEY)
+        return parseNoticeStore(raw)
+      } catch {
+        return parseNoticeStore(null)
+      }
+    }
+
+    async function saveNoticeStore(state: NoticeStoreState): Promise<void> {
+      await orca.storage.set(NOTICES_STORAGE_KEY, state as any)
+    }
+
+    async function refreshCliNotices(force: boolean, allowedRoot: string): Promise<void> {
+      if (!enableNoticesCli) return
+      const now = Date.now()
+      if (!force && lastCliNoticesAt > 0 && now - lastCliNoticesAt < noticesCacheMs) return
+      if (cliNoticesInFlight) {
+        if (force || lastCliNoticesAt === 0) await cliNoticesInFlight
+        return
+      }
+      cliNoticesInFlight = (async () => {
+        const errors: string[] = []
+        const [inboxRes, autoRes] = await Promise.allSettled([
+          cliRunner(['orchestration', 'inbox', '--full', '--limit', '25']),
+          cliRunner(['automations', 'runs', '--limit', '12'])
+        ])
+        const ts = Date.now()
+        if (inboxRes.status === 'fulfilled') {
+          const msgs = inboxRes.value?.result?.messages
+          if (Array.isArray(msgs)) cachedInboxItems = normalizeInboxNotices(msgs, ts, allowedRoot)
+        } else {
+          errors.push(`收件箱：${inboxRes.reason instanceof Error ? inboxRes.reason.message : String(inboxRes.reason)}`)
+        }
+        if (autoRes.status === 'fulfilled') {
+          const runs = autoRes.value?.result?.runs
+          if (Array.isArray(runs)) cachedAutomationItems = normalizeAutomationNotices(runs, ts)
+        } else {
+          errors.push(`定时任务：${autoRes.reason instanceof Error ? autoRes.reason.message : String(autoRes.reason)}`)
+        }
+        lastCliNoticesAt = Date.now()
+        lastNoticeError = errors.length > 0 ? errors.join('；') : undefined
+      })().finally(() => {
+        cliNoticesInFlight = null
+      })
+      if (force || lastCliNoticesAt === 0) {
+        await cliNoticesInFlight
+      }
+    }
+
+    async function buildNoticeSnapshot(
+      forceCli: boolean,
+      allowedRoot: string,
+      demoNotices?: OrcaNoticeFeed
+    ): Promise<OrcaNoticeFeed> {
+      const now = Date.now()
+      let store = await loadNoticeStore()
+      try {
+        const listed = await orca.host.call('workspace.list', { includeStatus: true })
+        const rows = Array.isArray(listed?.workspaces) ? (listed.workspaces as RawWorkspaceRow[]) : []
+        const { nextState, changed } = detectWorkspaceNotices(rows, store, now)
+        if (changed) {
+          store = nextState
+          await saveNoticeStore(store)
+        }
+      } catch {
+        // 测试或旧版宿主无 status 时保留已有事件
+      }
+      await refreshCliNotices(forceCli, allowedRoot)
+      const hasLive = store.events.length > 0 || cachedInboxItems.length > 0 || cachedAutomationItems.length > 0
+      const baseEvents = !hasLive && demoNotices ? demoNotices.items : store.events
+      return buildNoticeFeed(
+        baseEvents,
+        cachedInboxItems,
+        cachedAutomationItems,
+        store.readAt,
+        Date.now(),
+        hasLive ? lastNoticeError : undefined,
+        { clearedAt: store.clearedAt, dismissedIds: store.dismissedIds }
+      )
     }
 
     async function readRuntimeConfig(): Promise<RuntimeConfig> {
@@ -620,11 +723,15 @@ export function createActivator(deps: WorkerDeps = {}) {
       }
     }
 
-    async function buildFullSnapshot(): Promise<BoardSnapshot> {
+    async function buildFullSnapshot(forceNotices = false): Promise<BoardSnapshot> {
       const [cfg, records] = await Promise.all([readRuntimeConfig(), loadReviewRecords()])
       ensureWatcher(cfg.jobsPath)
       const raw = await loadRawSnapshot(cfg, deps)
-      const snap = applyReviewState(raw, records, cfg.showCompleted)
+      const [snapBase, notices] = await Promise.all([
+        Promise.resolve(applyReviewState(raw, records, cfg.showCompleted)),
+        buildNoticeSnapshot(forceNotices, cfg.allowedRoot, raw.source === 'demo' ? raw.notices : undefined)
+      ])
+      const snap = { ...snapBase, notices }
       lastBoardOnline = snap.online
 
       const pendingNow = snap.cards.filter((c) => c.group === 'pending_review')
@@ -645,17 +752,25 @@ export function createActivator(deps: WorkerDeps = {}) {
       }
       knownPendingKeys = new Set(pendingNow.map((c) => `${c.job}:${c.reviewToken}`))
       initializedNotify = true
+      lastSnapshot = snap
       return snap
     }
 
-    async function fetchAndBroadcast(force = false): Promise<BoardSnapshot> {
-      const snap = await buildFullSnapshot()
-      await updateStatusBar(snap)
-      const digest = JSON.stringify({
+    function digestSnapshot(snap: BoardSnapshot): string {
+      return JSON.stringify({
         s: snap.source,
         o: snap.online,
         sc: snap.showCompleted,
         c: snap.counts,
+        n: snap.notices
+          ? [
+              snap.notices.items.length,
+              snap.notices.unreadCount,
+              snap.notices.readAt,
+              snap.notices.items[0]?.id ?? '',
+              snap.notices.items[snap.notices.items.length - 1]?.id ?? ''
+            ]
+          : null,
         cards: snap.cards.map((x) => [
           x.job,
           x.group,
@@ -667,6 +782,33 @@ export function createActivator(deps: WorkerDeps = {}) {
           x.files.length
         ])
       })
+    }
+
+    function postUpdatedNoticesOnly(store: NoticeStoreState): void {
+      if (!lastSnapshot) return
+      const hasLive = store.events.length > 0 || cachedInboxItems.length > 0 || cachedAutomationItems.length > 0
+      const baseEvents = !hasLive && lastSnapshot.source === 'demo' && lastSnapshot.notices
+        ? lastSnapshot.notices.items
+        : store.events
+      const notices = buildNoticeFeed(
+        baseEvents,
+        cachedInboxItems,
+        cachedAutomationItems,
+        store.readAt,
+        Date.now(),
+        hasLive ? lastNoticeError : undefined,
+        { clearedAt: store.clearedAt, dismissedIds: store.dismissedIds }
+      )
+      const nextSnap: BoardSnapshot = { ...lastSnapshot, notices }
+      lastSnapshot = nextSnap
+      lastDigest = digestSnapshot(nextSnap)
+      orca.panels.post('bridge.updated', nextSnap)
+    }
+
+    async function fetchAndBroadcast(force = false): Promise<BoardSnapshot> {
+      const snap = await buildFullSnapshot(force)
+      await updateStatusBar(snap)
+      const digest = digestSnapshot(snap)
       if (force || digest !== lastDigest) {
         lastDigest = digest
         orca.panels.post('bridge.updated', snap)
@@ -706,7 +848,7 @@ export function createActivator(deps: WorkerDeps = {}) {
     })
 
     orca.panels.handle('bridge.snapshot', async (input) => {
-      const snap = await buildFullSnapshot()
+      const snap = await buildFullSnapshot(Boolean(input?.force))
       await updateStatusBar(snap)
       if (input?.force) lastDigest = ''
       return snap
@@ -800,6 +942,87 @@ export function createActivator(deps: WorkerDeps = {}) {
         orca.log(`sendFeedback failed: ${reason}`)
         return { ok: false, message: `发送失败：${reason}` }
       }
+    })
+
+    orca.panels.handle('bridge.markNoticesRead', async (input): Promise<ActionResult> => {
+      const store = await loadNoticeStore()
+      const targetAt = typeof input?.at === 'number' && Number.isFinite(input.at) ? input.at : Date.now()
+      store.readAt = Math.max(store.readAt, targetAt)
+      await saveNoticeStore(store)
+      postUpdatedNoticesOnly(store)
+      return { ok: true, message: '已全部标为已读' }
+    })
+
+    orca.panels.handle('bridge.dismissNotice', async (input): Promise<ActionResult> => {
+      const id = String(input?.id || '').trim()
+      if (!id) return { ok: false, message: '缺少提醒标识' }
+      const store = await loadNoticeStore()
+      store.dismissedIds = store.dismissedIds.includes(id)
+        ? store.dismissedIds
+        : [...store.dismissedIds, id].slice(-MAX_DISMISSED_IDS)
+      store.events = store.events.filter((e) => e.id !== id)
+      await saveNoticeStore(store)
+      postUpdatedNoticesOnly(store)
+      return { ok: true, message: '已消掉这条提醒' }
+    })
+
+    orca.panels.handle('bridge.clearNotices', async (input): Promise<ActionResult> => {
+      const store = await loadNoticeStore()
+      const targetAt = typeof input?.at === 'number' && Number.isFinite(input.at) ? input.at : Date.now()
+      store.clearedAt = Math.max(store.clearedAt, targetAt)
+      store.readAt = Math.max(store.readAt, targetAt)
+      store.events = []
+      store.dismissedIds = []
+      await saveNoticeStore(store)
+      postUpdatedNoticesOnly(store)
+      return { ok: true, message: '已清空当前提醒' }
+    })
+
+    orca.panels.handle('bridge.openNoticeTarget', async (input): Promise<ActionResult> => {
+      const workspaceId = String(input?.workspaceId || '').trim()
+      const workspaceName = String(input?.workspaceName || '').trim()
+      const chatId = normalizeChatId(String(input?.chatId || ''))
+      const terminalId = String(input?.terminalId || '').trim()
+      const originBot = String(input?.originBot || '').trim()
+
+      if (terminalId && /^term_[A-Za-z0-9_-]{3,128}$/.test(terminalId)) {
+        try {
+          await cliRunner(['terminal', 'switch', '--terminal', terminalId])
+          return { ok: true, message: `已切到终端：${workspaceName || terminalId}` }
+        } catch {
+          // 继续回退
+        }
+      }
+      if (chatId) {
+        const res = await jumpToOriginWorkspaceOrChat(
+          orca,
+          { job: input.id, originBot, originChat: chatId },
+          cliRunner
+        )
+        if (res.ok) return res
+      }
+      if (workspaceId) {
+        try {
+          await orca.host.call('workspace.open', { workspaceId })
+          return { ok: true, message: `已打开工作区：${workspaceName || workspaceId}` }
+        } catch {
+          // 继续按名称兜底
+        }
+      }
+      if (workspaceName) {
+        try {
+          const listed = await orca.host.call('workspace.list', {})
+          const ws = Array.isArray(listed?.workspaces) ? listed.workspaces : []
+          const hit = ws.find((w: any) => w.name === workspaceName || w.project === workspaceName)
+          if (hit?.id) {
+            await orca.host.call('workspace.open', { workspaceId: hit.id })
+            return { ok: true, message: `已打开工作区：${hit.name}` }
+          }
+        } catch {
+          // ignore
+        }
+      }
+      return { ok: false, message: '这条提醒没有关联可打开的窗口，可能已被清理' }
     })
 
     const settingsSub = orca.settings.onDidChange(() => {

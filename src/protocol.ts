@@ -87,6 +87,35 @@ export interface BoardCounts {
   completed: number
 }
 
+export type OrcaNoticeSource = 'status' | 'inbox' | 'automation'
+export type OrcaNoticeKind = 'attention' | 'reminder' | 'automation' | 'message' | 'status'
+
+export interface OrcaNoticeItem {
+  id: string
+  source: OrcaNoticeSource
+  kind: OrcaNoticeKind
+  sourceLabel: string
+  title: string
+  detail: string
+  body?: string
+  at: number
+  unread: boolean
+  workspaceId?: string
+  workspaceName?: string
+  chatId?: string
+  terminalId?: string
+  originBot?: string
+  reportPath?: string
+}
+
+export interface OrcaNoticeFeed {
+  items: OrcaNoticeItem[]
+  unreadCount: number
+  readAt: number
+  updatedAt: string
+  error?: string
+}
+
 export interface BoardSnapshot {
   source: 'api' | 'file' | 'demo' | 'empty'
   serviceLabel: string
@@ -96,6 +125,7 @@ export interface BoardSnapshot {
   showCompleted: boolean
   counts: BoardCounts
   cards: BridgeCard[]
+  notices?: OrcaNoticeFeed
   error?: string
 }
 
@@ -141,6 +171,24 @@ declare module 'orca' {
     'bridge.reopenReview': { input: { job: string }; output: ActionResult }
     /** 仅在需要改片/改稿时，原地给原对话发送修改意见 */
     'bridge.sendFeedback': { input: FeedbackInput; output: ActionResult }
+    /** 将当前 Orca 消息与提醒全部标为已读 */
+    'bridge.markNoticesRead': { input?: { at?: number }; output: ActionResult }
+    /** 消掉单条 Orca 消息或提醒（持久化不再重复出现） */
+    'bridge.dismissNotice': { input: { id: string }; output: ActionResult }
+    /** 一键清空当前所有 Orca 消息与提醒（仅后续新提醒会再出现） */
+    'bridge.clearNotices': { input?: { at?: number }; output: ActionResult }
+    /** 跳转到一条 Orca 消息/提醒对应的工作区、对话或终端 */
+    'bridge.openNoticeTarget': {
+      input: {
+        id: string
+        workspaceId?: string
+        workspaceName?: string
+        chatId?: string
+        terminalId?: string
+        originBot?: string
+      }
+      output: ActionResult
+    }
   }
   interface PluginPanelEvents {
     /** 状态变化时由 worker 主动推送给打开的侧边栏 */

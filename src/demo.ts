@@ -15,6 +15,46 @@ export function createDemoSnapshot(nowMs: number = Date.now()): BoardSnapshot {
       running: 1,
       completed: 1
     },
+    notices: {
+      unreadCount: 2,
+      readAt: nowMs - 45 * 60000,
+      updatedAt: new Date(nowMs).toISOString(),
+      items: [
+        {
+          id: 'demo-notice-attention',
+          source: 'status',
+          kind: 'attention',
+          sourceLabel: '需你处理',
+          title: 'video-demo 等待你审批或输入',
+          detail: 'Orca 正在等你的确认或输入，点「去查看」直达该窗口（恢复后自动消失）。',
+          at: nowMs - 3 * 60000,
+          unread: true,
+          workspaceName: 'video-demo'
+        },
+        {
+          id: 'demo-notice-inbox',
+          source: 'inbox',
+          kind: 'reminder',
+          sourceLabel: 'Orca 提醒',
+          title: '事项 #12 更新：今日发布清单待确认',
+          detail: '已完成初稿校验，点「展开全文」查看完整待办。',
+          body: '已完成初稿校验：\n• 封面与排版预览已生成\n• 标题已按规则精简\n• 等待人工确认后归档',
+          at: nowMs - 14 * 60000,
+          unread: true
+        },
+        {
+          id: 'demo-notice-auto',
+          source: 'automation',
+          kind: 'automation',
+          sourceLabel: '定时提醒',
+          title: '每日总结任务 run 8（已跑完）',
+          detail: '已跑完 · 工作区：daily-notes',
+          at: nowMs - 65 * 60000,
+          unread: false,
+          workspaceName: 'daily-notes'
+        }
+      ]
+    },
     cards: [
       {
         job: 'demo-weekly-deep-article',
