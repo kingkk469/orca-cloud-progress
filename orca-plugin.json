@@ -1,9 +1,9 @@
 {
   "manifestVersion": 2,
   "id": "cloud-progress",
-  "name": "云端任务进度",
+  "name": "任务宝",
   "version": "1.1.0",
-  "description": "Orca 常驻状态栏与右侧边栏云端任务进度看板：实时心跳、同项目多版本合并、关键产出物中文解释、HTML/视频/图片/Markdown 直开 Orca 内置标签页、持久化确认已审、一键跳回原对话，以及底部「Orca 消息与提醒」聚合栏（支持单条 × 瞬时消掉、全部已读与一键清空）。",
+  "description": "任务宝 — Orca 常驻状态栏与右侧边栏全任务聚合看板：参考 Claude Code 讨论串模式，一眼看清待审核/进行中/已做完、五段式实时进度、产出物中文解释、原地发消息改小问题或一键跳回原对话，以及底部「Orca 消息与提醒」聚合栏。",
   "author": {
     "name": "kingkk469",
     "url": "https://github.com/kingkk469"
@@ -20,7 +20,7 @@
     "panels": [
       {
         "id": "cloud-progress",
-        "title": "云端任务进度",
+        "title": "任务宝",
         "icon": "cloud",
         "entry": "src/panel.tsx",
         "ui": "components"
@@ -29,7 +29,7 @@
     "commands": [
       {
         "id": "cloudProgress.openPanel",
-        "title": "云端任务进度：打开或收起右侧栏"
+        "title": "任务宝：打开或收起右侧栏"
       }
     ],
     "keybindings": [
@@ -41,10 +41,10 @@
     "statusBarItems": [
       {
         "id": "cloud-progress-status",
-        "text": "云端进度",
+        "text": "任务宝",
         "icon": "cloud",
         "tone": "neutral",
-        "tooltip": "点击或按 Ctrl+Alt+C / Cmd+Alt+C 打开云端任务进度侧边栏",
+        "tooltip": "点击或按 Ctrl+Alt+C / Cmd+Alt+C 打开任务宝侧边栏",
         "command": "cloudProgress.openPanel"
       }
     ],

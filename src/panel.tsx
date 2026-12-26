@@ -773,7 +773,7 @@ export default function Panel() {
     return (
       <Stack gap="md">
         <Row justify="between" align="center">
-          <Heading level={3}>云端任务进度</Heading>
+          <Heading level={3}>任务宝</Heading>
           <Button size="xs" variant="outline" icon="refresh" disabled={isBusy} onPress={() => fetchSnapshot(true)}>
             刷新
           </Button>
@@ -824,7 +824,7 @@ export default function Panel() {
               tooltip="在 Orca 新标签页打开完整看板"
               size="xs"
               variant="ghost"
-              onPress={() => handleOpenUrlInOrca('http://127.0.0.1:7790/', '云端进度网页看板')}
+              onPress={() => handleOpenUrlInOrca('http://127.0.0.1:7790/', '任务宝网页看板')}
             />
           ) : null}
           <IconButton

@@ -1,4 +1,4 @@
-# 云端任务进度（`kingkk469.cloud-progress`）
+# 任务宝（`kingkk469.cloud-progress`，原「云端任务进度」）
 
 > 派给云端 AI 或渲染机的长任务，最折磨人的从来不是等，而是**压根不知道它有没有开始干、干到哪一步、产出的一堆文件里哪个才是给你看的**。
 
@@ -78,13 +78,13 @@ orca plugin check .
 orca plugin dev load .
 ```
 
-安装完成后，按 `Ctrl+Alt+C`（macOS：`Cmd+Alt+C`）或点击 Orca 右下角状态栏「**云端进度**」即可打开右侧边栏。
+安装完成后，按 `Ctrl+Alt+C`（macOS：`Cmd+Alt+C`）或点击 Orca 右下角状态栏「**任务宝**」即可打开右侧边栏。
 
 ---
 
 ## 接入你自己的云端 / 异步任务流
 
-在 Orca 插件设置（Settings → 云端任务进度）里，支持两种方式接入你自己的异步流水线（Claude Cloud、Codex、GitHub Actions、Remotion、ComfyUI 等均可）：
+在 Orca 插件设置（Settings → 任务宝）里，支持两种方式接入你自己的异步流水线（Claude Cloud、Codex、GitHub Actions、Remotion、ComfyUI 等均可）：
 
 1. **实时 HTTP 接口（推荐）**：填入 `apiUrl`（默认 `http://127.0.0.1:7790/api/board`），返回包含 `cards` 或 `jobs` 的 JSON；如果同服务提供 `/preview/<相对路径>` 与 `/view?p=<相对路径>`，插件会自动在 Orca 内置标签页打开 HTML / MP4 / 图片 / Markdown。
 2. **纯本地 JSON 账本**：填入 `jobsPath`（指向任意本地 `jobs.json`），插件会自动监听文件变更并渲染全部视图。完整字段示例见 [`examples/sample-jobs.json`](examples/sample-jobs.json)。
