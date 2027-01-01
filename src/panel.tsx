@@ -22,6 +22,7 @@ import {
   Stack,
   Text,
   Textarea,
+  update,
   type PanelContext,
   type Tone
 } from 'orca'
@@ -34,6 +35,8 @@ const searchQuery = atom('')
 const feedbackDraft = atom('')
 const expandedNotices = atom<Record<string, boolean>>({})
 const showAllNotices = atom(false)
+const noticeOpenErrors = atom<Record<string, string>>({})
+const noticeOpenBusy = atom<Record<string, boolean>>({})
 const selectedJob = atom<string | null>('bridge.selectedJob', null, { persist: 'plugin' })
 const feedback = atom<{ tone: 'success' | 'danger' | 'neutral'; text: string } | null>(null)
 
@@ -265,6 +268,7 @@ async function handleClearNotices(feed?: OrcaNoticeFeed): Promise<void> {
 }
 
 async function handleOpenNoticeTarget(item: OrcaNoticeItem): Promise<void> {
+  update(noticeOpenBusy, (prev) => ({ ...prev, [item.id]: true }))
   try {
     const res = await plugin.request('bridge.openNoticeTarget', {
       id: item.id,
@@ -275,8 +279,19 @@ async function handleOpenNoticeTarget(item: OrcaNoticeItem): Promise<void> {
       ...(item.originBot && { originBot: item.originBot })
     })
     set(feedback, { tone: res.ok ? 'success' : 'danger', text: res.message })
+    // 失败原因 inline 显示在对应条目上（成功时清掉旧错误）
+    update(noticeOpenErrors, (prev) => {
+      const next = { ...prev }
+      if (res.ok) delete next[item.id]
+      else next[item.id] = res.message
+      return next
+    })
   } catch (err) {
-    set(feedback, { tone: 'danger', text: `跳转失败：${err instanceof Error ? err.message : String(err)}` })
+    const msg = `跳转失败：${err instanceof Error ? err.message : String(err)}`
+    set(feedback, { tone: 'danger', text: msg })
+    update(noticeOpenErrors, (prev) => ({ ...prev, [item.id]: msg }))
+  } finally {
+    update(noticeOpenBusy, (prev) => ({ ...prev, [item.id]: false }))
   }
 }
 
@@ -302,6 +317,7 @@ function OrcaNoticesSection({
 }) {
   const expanded = read(expandedNotices)
   const showAll = read(showAllNotices)
+  const openErrors = read(noticeOpenErrors)
   const q = query.trim().toLowerCase()
   const matched = q
     ? feed.items.filter((it) =>
@@ -361,6 +377,7 @@ function OrcaNoticesSection({
               const isExpanded = Boolean(expanded[item.id])
               const canJump = Boolean(item.workspaceId || item.chatId || item.terminalId || item.workspaceName)
               const hasMore = Boolean(item.body && item.body !== item.detail)
+              const openError = openErrors[item.id]
               return (
                 <Box
                   key={item.id}
@@ -416,6 +433,12 @@ function OrcaNoticesSection({
                           </Button>
                         ) : null}
                       </Row>
+                    ) : null}
+
+                    {openError ? (
+                      <Text size="xs" tone="danger">
+                        去查看失败：{openError}
+                      </Text>
                     ) : null}
                   </Stack>
                 </Box>

@@ -37,6 +37,7 @@ export interface WorkerDeps {
   pollIntervalMs?: number
   enableNoticesCli?: boolean
   noticesCacheMs?: number
+  resolveChatOwnerBot?: (chatSessionId: string) => Promise<string | null>
 }
 
 const PROJECT_BOT_ALIASES = new Set(['', 'project', 'worktree', 'session', 'workspace', '项目区'])
@@ -530,6 +531,36 @@ async function jumpToOriginWorkspaceOrChat(
 
 let activeCleanup: (() => void) | null = null
 
+export async function defaultResolveChatOwnerBot(
+  cliRunner: (args: string[]) => Promise<Record<string, any>>,
+  chatSessionId: string
+): Promise<string | null> {
+  const chatId = normalizeChatId(chatSessionId)
+  if (!chatId) return null
+  let botNames: string[] = []
+  try {
+    const list = await cliRunner(['bot', 'list', '--json'])
+    const bots = Array.isArray(list?.result?.bots) ? (list.result.bots as any[]) : []
+    botNames = bots
+      .map((b) => (typeof b?.name === 'string' ? b.name.trim() : ''))
+      .filter((n) => n.length > 0 && !PROJECT_BOT_ALIASES.has(n.toLowerCase()))
+  } catch {
+    return null
+  }
+  for (const botName of botNames) {
+    try {
+      const res = await cliRunner(['bot', 'chats', '--all', '--json', '--bot', botName])
+      const chats = Array.isArray(res?.result?.chats) ? (res.result.chats as any[]) : []
+      if (chats.some((c) => typeof c?.id === 'string' && c.id === chatId)) {
+        return botName
+      }
+    } catch {
+      // 继续查下一个 bot
+    }
+  }
+  return null
+}
+
 export function createActivator(deps: WorkerDeps = {}) {
   return function activate(orca: OrcaWorkerApi): void {
     const orcaBin = deps.orcaBin ?? process.env.ORCA_CLI_COMMAND ?? 'orca'
@@ -540,6 +571,7 @@ export function createActivator(deps: WorkerDeps = {}) {
     const pollIntervalMs = deps.pollIntervalMs ?? 15000
     const enableNoticesCli = deps.enableNoticesCli ?? true
     const noticesCacheMs = deps.noticesCacheMs ?? 25_000
+    const resolveChatOwnerBot = deps.resolveChatOwnerBot ?? ((chatSessionId: string) => defaultResolveChatOwnerBot(cliRunner, chatSessionId))
 
     let lastDigest = ''
     let lastBoardOnline = false
@@ -983,7 +1015,16 @@ export function createActivator(deps: WorkerDeps = {}) {
       const workspaceName = String(input?.workspaceName || '').trim()
       const chatId = normalizeChatId(String(input?.chatId || ''))
       const terminalId = String(input?.terminalId || '').trim()
-      const originBot = String(input?.originBot || '').trim()
+      let originBot = String(input?.originBot || '').trim()
+
+      // 定时任务类通知无 originBot 字段：按 chatSessionId 反查 owner bot（bot list + bot chats 遍历）
+      if (chatId && !originBot) {
+        try {
+          originBot = (await resolveChatOwnerBot(chatId)) || ''
+        } catch {
+          originBot = ''
+        }
+      }
 
       if (terminalId && /^term_[A-Za-z0-9_-]{3,128}$/.test(terminalId)) {
         try {
@@ -1022,7 +1063,13 @@ export function createActivator(deps: WorkerDeps = {}) {
           // ignore
         }
       }
-      return { ok: false, message: '这条提醒没有关联可打开的窗口，可能已被清理' }
+      const why = [
+        chatId ? `chat ${chatId} 的 owner bot${originBot ? `（${originBot}）` : ''} 打不开或不存在` : null,
+        workspaceName ? `工作区「${workspaceName}」不在当前已打开列表中` : null
+      ]
+        .filter(Boolean)
+        .join('；')
+      return { ok: false, message: `这条提醒打不开：${why || '没有关联的 chat / 工作区信息'}` }
     })
 
     const settingsSub = orca.settings.onDidChange(() => {
