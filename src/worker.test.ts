@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
@@ -404,6 +404,89 @@ test('openNoticeTarget returns readable inline error when owner bot resolution f
   assert.ok(/owner bot/.test(res.message), 'error message should name the owner-bot cause')
   assert.ok(/auto-chat-1/.test(res.message), 'error message should include the chat id')
   await worker.deactivate()
+})
+
+test('openNoticeTarget works when orca CLI lives only inside the app bundle (GUI PATH misses it)', async () => {
+  const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'orca-cloud-progress-bundle-'))
+  try {
+    // 伪 .app bundle：worker 跑在 Helper 深路径，CLI 只存在于 Contents/Resources/bin
+    const binDir = path.join(tmpRoot, 'Fake.app', 'Contents', 'Resources', 'bin')
+    await mkdir(binDir, { recursive: true })
+    const cliLog = path.join(tmpRoot, 'cli-args.log')
+    const fakeCli = path.join(binDir, 'fakeorca')
+    await writeFile(
+      fakeCli,
+      [
+        '#!/bin/sh',
+        `printf '%s\\n' "$*" >> '${cliLog}'`,
+        'if [ "$1" = "bot" ] && [ "$2" = "list" ]; then',
+        `  echo '{"ok":true,"result":{"bots":[{"id":"b-chief","name":"Chief","agent":"dsh"}]}}'`,
+        'elif [ "$1" = "bot" ] && [ "$2" = "chats" ] && [ "$3" = "--all" ]; then',
+        `  echo '{"ok":true,"result":{"bot":"Chief","chats":[{"id":"bundle-chat-1"}]}}'`,
+        'else',
+        `  echo '{"ok":true,"result":{}}'`,
+        'fi',
+        ''
+      ].join('\n'),
+      'utf8'
+    )
+    await chmod(fakeCli, 0o755)
+
+    const host = mockHost({
+      settings: { showCompleted: true, notifyOnReady: false, demoMode: false },
+      results: {
+        'statusBar.update': { ok: true },
+        'workspace.list': { workspaces: [], truncated: false },
+        'workspace.open': { opened: true }
+      }
+    })
+    const worker = await mountWorker(
+      {
+        default: createActivator({
+          enableWatcher: false,
+          enableNoticesCli: false,
+          fetchBoard: async () => ({
+            ok: true,
+            service: '本机实时在线',
+            counts: { pending_review: 0, action_needed: 0, running: 0, completed: 0 },
+            cards: []
+          }),
+          orcaBin: 'fakeorca',
+          execPath: path.join(
+            tmpRoot,
+            'Fake.app',
+            'Contents',
+            'Frameworks',
+            'Orca Helper.app',
+            'Contents',
+            'MacOS',
+            'orca-helper'
+          )
+        })
+      },
+      { host }
+    )
+
+    const res = await worker.request('bridge.openNoticeTarget', {
+      id: 'auto:run-9:dispatch_failed',
+      chatId: 'bundle-chat-1'
+    })
+    assert.equal(res.ok, true, `expected jump to succeed via bundle-resolved CLI, got: ${res.message}`)
+
+    const calls = (await readFile(cliLog, 'utf8')).trim().split('\n')
+    assert.ok(
+      calls.some(
+        (line) =>
+          line.startsWith('bot chats open') &&
+          line.includes('--chat=bundle-chat-1') &&
+          line.includes('--bot=Chief')
+      ),
+      `expected bot chats open with resolved owner bot, got:\n${calls.join('\n')}`
+    )
+    await worker.deactivate()
+  } finally {
+    await rm(tmpRoot, { recursive: true, force: true })
+  }
 })
 
 test('defaultResolveChatOwnerBot finds owner by scanning bot list and bot chats', async () => {

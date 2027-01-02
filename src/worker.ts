@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { watch, type FSWatcher } from 'node:fs'
+import { existsSync, watch, type FSWatcher } from 'node:fs'
 import { access, lstat, readFile, realpath } from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
@@ -29,6 +29,8 @@ export interface WorkerDeps {
   jobsPath?: string
   allowedRoot?: string
   orcaBin?: string
+  /** 覆盖 process.execPath（模拟 Orca Helper 深路径）供 CLI 二进制解析用 */
+  execPath?: string
   fetchBoard?: (url: string, signal: AbortSignal) => Promise<Record<string, any>>
   openInOs?: (resolvedPath: string, kind: 'dir' | 'file') => Promise<void>
   runOrcaCli?: (args: string[]) => Promise<Record<string, any>>
@@ -561,9 +563,56 @@ export async function defaultResolveChatOwnerBot(
   return null
 }
 
+/**
+ * 把裸 CLI 名（'orca'）解析成真实可执行路径。GUI 从 Finder/Dock 启动时主进程
+ * PATH 只有 /usr/bin:/bin:/usr/sbin:/sbin，不含 Orca.app 内的 bin 目录，插件
+ * worker 继承该 PATH 会让所有 execFile('orca') ENOENT。这里从 worker 进程自身
+ * 的可执行文件位置向上找各级祖先目录下的 Resources/bin/<name>（祖先命中优先于
+ * 下面的 /Applications 兜底；若 ORCA_CLI_COMMAND 设了自定义裸名而某级祖先恰好
+ * 存在同名义可执行文件，理论上会先命中祖先那份——接受该理论撞名面），再兜底
+ * 用户与系统 /Applications 下的 Orca.app；带路径分隔符或绝对路径原样返回，
+ * 全找不到维持现行为（按 PATH 裸名查找）。
+ */
+export function resolveOrcaBinPath(
+  orcaBin: string,
+  opts?: { execPath?: string; exists?: (p: string) => boolean }
+): string {
+  const exists = opts?.exists ?? ((p: string) => existsSync(p))
+  const execPath = opts?.execPath ?? process.execPath
+  if (!orcaBin || orcaBin.includes('/') || path.isAbsolute(orcaBin)) return orcaBin
+  const candidates: string[] = []
+  let dir = path.dirname(path.resolve(execPath))
+  for (let depth = 0; depth < 6; depth++) {
+    candidates.push(path.join(dir, 'Resources', 'bin', orcaBin))
+    const parent = path.dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  const home = process.env.HOME ?? ''
+  if (home) candidates.push(path.join(home, 'Applications', 'Orca.app', 'Contents', 'Resources', 'bin', orcaBin))
+  candidates.push(path.join('/Applications', 'Orca.app', 'Contents', 'Resources', 'bin', orcaBin))
+  for (const candidate of candidates) {
+    try {
+      if (exists(candidate)) return candidate
+    } catch {
+      // 探测失败继续下一个候选
+    }
+  }
+  return orcaBin
+}
+
 export function createActivator(deps: WorkerDeps = {}) {
   return function activate(orca: OrcaWorkerApi): void {
-    const orcaBin = deps.orcaBin ?? process.env.ORCA_CLI_COMMAND ?? 'orca'
+    const orcaBinRaw = deps.orcaBin ?? process.env.ORCA_CLI_COMMAND ?? 'orca'
+    const orcaBin = resolveOrcaBinPath(orcaBinRaw, { execPath: deps.execPath })
+    if (orcaBin === orcaBinRaw && !orcaBinRaw.includes('/') && !path.isAbsolute(orcaBinRaw)) {
+      // 解析回退到裸名：多半是 worker 不在 Orca.app 内且 PATH 也没有 CLI，留一条诊断日志
+      try {
+        orca.log(`[cloud-progress] 未能在 Orca.app 内定位 CLI "${orcaBinRaw}"，按 PATH 查找；若「去查看」跳转失败请检查 PATH`)
+      } catch {
+        // 日志不可用时忽略
+      }
+    }
     const opener = deps.openInOs ?? defaultOpenInOs
     const cliRunner = deps.runOrcaCli ?? ((args: string[]) => defaultRunOrcaCli(orcaBin, args))
     const retryRunner = deps.runRetryJob ?? defaultRunRetryJob

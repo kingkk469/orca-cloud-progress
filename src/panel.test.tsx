@@ -275,3 +275,60 @@ test('renders inline open-failure message on the automation entry that could not
   assert.deepEqual(view.refusals, [])
   await view.unmount()
 })
+
+test('去查看 shows busy state and disables itself while the jump request is in flight', async () => {
+  let releaseGate!: () => void
+  const gate = new Promise<void>((resolve) => {
+    releaseGate = resolve
+  })
+  const snapWithBusyNotice: BoardSnapshot = {
+    ...SAMPLE_SNAPSHOT,
+    notices: {
+      unreadCount: 1,
+      readAt: 0,
+      updatedAt: '2026-12-25T09:00:00+08:00',
+      items: [
+        {
+          id: 'inbox:busy-1',
+          source: 'inbox',
+          kind: 'reminder',
+          sourceLabel: 'Orca 提醒',
+          title: '事项 #7 需要去看一眼',
+          detail: '简短摘要',
+          body: '',
+          at: 1_798_160_000_000,
+          unread: true,
+          workspaceId: 'ws-video',
+          workspaceName: 'video-demo'
+        }
+      ]
+    }
+  }
+  const host = mockHost({
+    requests: {
+      'bridge.snapshot': () => snapWithBusyNotice,
+      'bridge.openNoticeTarget': async () => {
+        await gate
+        return { ok: true, message: '已跳转到对话：video-demo' }
+      }
+    }
+  })
+  view = await mount(panel, { host })
+
+  const pressPromise = view.press({ text: '去查看' })
+  // 轮询等 busy 文案出现（deadline 2s），慢 CI 上固定 sleep 可能假失败
+  let busyBtn = view.find({ text: '跳转中…' })
+  for (let waited = 0; !busyBtn && waited < 2000; waited += 10) {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    busyBtn = view.find({ text: '跳转中…' })
+  }
+  assert.ok(busyBtn, 'expected the jump button to render busy text while the request is in flight')
+  assert.equal(busyBtn.disabled, true, 'expected the jump button to be disabled while busy')
+
+  releaseGate()
+  await pressPromise
+  const idleBtn = view.find({ text: '去查看' })
+  assert.ok(idleBtn, 'expected the jump button to return to its idle label after the request settles')
+  assert.equal(idleBtn.disabled, false, 'expected the jump button to be enabled again after the request settles')
+  assert.deepEqual(view.errors, [])
+})

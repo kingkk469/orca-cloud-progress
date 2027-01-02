@@ -318,6 +318,7 @@ function OrcaNoticesSection({
   const expanded = read(expandedNotices)
   const showAll = read(showAllNotices)
   const openErrors = read(noticeOpenErrors)
+  const openBusyMap = read(noticeOpenBusy)
   const q = query.trim().toLowerCase()
   const matched = q
     ? feed.items.filter((it) =>
@@ -378,6 +379,7 @@ function OrcaNoticesSection({
               const canJump = Boolean(item.workspaceId || item.chatId || item.terminalId || item.workspaceName)
               const hasMore = Boolean(item.body && item.body !== item.detail)
               const openError = openErrors[item.id]
+              const openBusy = Boolean(openBusyMap[item.id])
               return (
                 <Box
                   key={item.id}
@@ -413,8 +415,14 @@ function OrcaNoticesSection({
                     {canJump || hasMore || item.reportPath ? (
                       <Row gap="xs" wrap>
                         {canJump ? (
-                          <Button size="xs" variant="outline" icon="link" onPress={() => handleOpenNoticeTarget(item)}>
-                            去查看
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            icon="link"
+                            disabled={openBusy}
+                            onPress={() => handleOpenNoticeTarget(item)}
+                          >
+                            {openBusy ? '跳转中…' : '去查看'}
                           </Button>
                         ) : null}
                         {item.reportPath ? (
