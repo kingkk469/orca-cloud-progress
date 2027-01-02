@@ -1,8 +1,8 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
-import { createActivator } from './worker'
+import { createActivator, defaultResolveChatOwnerBot } from './worker'
 
 test('worker persists markReviewed, switches terminals/workspaces, and sends revision feedback', async () => {
   const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'orca-cloud-progress-test-'))
@@ -286,3 +286,248 @@ test('opens HTML/MP4 deliverables inside Orca browser tabs instead of external O
     await rm(tmpRoot, { recursive: true, force: true })
   }
 })
+
+test('openNoticeTarget resolves missing owner bot for automation chat via bot list + bot chats', async () => {
+  const cliCalls: string[][] = []
+  const host = mockHost({
+    settings: { showCompleted: true, notifyOnReady: false, demoMode: false },
+    results: {
+      'statusBar.update': { ok: true },
+      'workspace.list': { workspaces: [], truncated: false },
+      'workspace.open': { opened: true }
+    }
+  })
+
+  const worker = await mountWorker(
+    {
+      default: createActivator({
+        enableWatcher: false,
+        enableNoticesCli: false,
+        fetchBoard: async () => ({
+          ok: true,
+          service: '本机实时在线',
+          counts: { pending_review: 0, action_needed: 0, running: 0, completed: 0 },
+          cards: []
+        }),
+        runOrcaCli: async (args) => {
+          cliCalls.push(args)
+          if (args[0] === 'bot' && args[1] === 'list') {
+            return {
+              ok: true,
+              result: {
+                bots: [
+                  { id: 'bot-1', name: 'Bot-1', agent: 'dsh' },
+                  { id: 'bot-2', name: 'Bot-2', agent: 'dsh' }
+                ]
+              }
+            }
+          }
+          if (args[0] === 'bot' && args[1] === 'chats' && args.includes('--all')) {
+            const botIdx = args.indexOf('--bot')
+            const botName = botIdx >= 0 ? args[botIdx + 1] : ''
+            const chats: unknown[] = botName === 'Bot-2'
+              ? [{ id: 'auto-chat-1', title: '定时任务 run 1', home: false }]
+              : []
+            return { ok: true, result: { bot: botName, chats } }
+          }
+          if (args[0] === 'bot' && args[1] === 'chats' && args[2] === 'open') {
+            return { ok: true, result: {} }
+          }
+          if (args[0] === 'agent' && args[1] === 'show') {
+            return { ok: true, result: { orcaSessionId: args[2], kind: 'chat', places: [] } }
+          }
+          return { ok: true, result: {} }
+        }
+      })
+    },
+    { host }
+  )
+
+  const res = await worker.request('bridge.openNoticeTarget', {
+    id: 'auto:run-1:dispatch_failed',
+    chatId: 'auto-chat-1',
+    workspaceId: 'folder:00000000-0000-0000-0000-000000000001',
+    workspaceName: 'Bot-2'
+  })
+  assert.equal(res.ok, true)
+  assert.ok(
+    cliCalls.some(
+      (c) => c[0] === 'bot' && c[1] === 'chats' && c[2] === 'open' && c.includes('--chat=auto-chat-1') && c.includes('--bot=Bot-2')
+    ),
+    'expected resolved owner bot "Bot-2" to be used for bot chats open'
+  )
+  await worker.deactivate()
+})
+
+test('openNoticeTarget returns readable inline error when owner bot resolution fails', async () => {
+  const host = mockHost({
+    settings: { showCompleted: true, notifyOnReady: false, demoMode: false },
+    results: {
+      'statusBar.update': { ok: true },
+      'workspace.list': { workspaces: [], truncated: false },
+      'workspace.open': { opened: true }
+    }
+  })
+
+  const worker = await mountWorker(
+    {
+      default: createActivator({
+          enableWatcher: false,
+          enableNoticesCli: false,
+          fetchBoard: async () => ({
+            ok: true,
+            service: '本机实时在线',
+            counts: { pending_review: 0, action_needed: 0, running: 0, completed: 0 },
+            cards: []
+          }),
+          runOrcaCli: async (args) => {
+            if (args[0] === 'bot' && args[1] === 'list') {
+              throw new Error('orca CLI failed: bot list unavailable')
+            }
+            if (args[0] === 'agent' && args[1] === 'show') {
+              return { ok: true, result: { orcaSessionId: 'auto-chat-1', kind: 'chat', places: [] } }
+            }
+            return { ok: true, result: {} }
+          }
+        })
+    },
+    { host }
+  )
+
+  const res = await worker.request('bridge.openNoticeTarget', {
+    id: 'auto:run-1:dispatch_failed',
+    chatId: 'auto-chat-1',
+    workspaceName: 'Bot-2'
+  })
+  assert.equal(res.ok, false)
+  assert.ok(/这条提醒打不开/.test(res.message), 'error message should open with a plain-language reason')
+  assert.ok(/owner bot/.test(res.message), 'error message should name the owner-bot cause')
+  assert.ok(/auto-chat-1/.test(res.message), 'error message should include the chat id')
+  await worker.deactivate()
+})
+
+test('openNoticeTarget works when orca CLI lives only inside the app bundle (GUI PATH misses it)', async () => {
+  const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'orca-cloud-progress-bundle-'))
+  try {
+    // 伪 .app bundle：worker 跑在 Helper 深路径，CLI 只存在于 Contents/Resources/bin
+    const binDir = path.join(tmpRoot, 'Fake.app', 'Contents', 'Resources', 'bin')
+    await mkdir(binDir, { recursive: true })
+    const cliLog = path.join(tmpRoot, 'cli-args.log')
+    const fakeCli = path.join(binDir, 'fakeorca')
+    await writeFile(
+      fakeCli,
+      [
+        '#!/bin/sh',
+        `printf '%s\\n' "$*" >> '${cliLog}'`,
+        'if [ "$1" = "bot" ] && [ "$2" = "list" ]; then',
+        `  echo '{"ok":true,"result":{"bots":[{"id":"b-chief","name":"Chief","agent":"dsh"}]}}'`,
+        'elif [ "$1" = "bot" ] && [ "$2" = "chats" ] && [ "$3" = "--all" ]; then',
+        `  echo '{"ok":true,"result":{"bot":"Chief","chats":[{"id":"bundle-chat-1"}]}}'`,
+        'else',
+        `  echo '{"ok":true,"result":{}}'`,
+        'fi',
+        ''
+      ].join('\n'),
+      'utf8'
+    )
+    await chmod(fakeCli, 0o755)
+
+    const host = mockHost({
+      settings: { showCompleted: true, notifyOnReady: false, demoMode: false },
+      results: {
+        'statusBar.update': { ok: true },
+        'workspace.list': { workspaces: [], truncated: false },
+        'workspace.open': { opened: true }
+      }
+    })
+    const worker = await mountWorker(
+      {
+        default: createActivator({
+          enableWatcher: false,
+          enableNoticesCli: false,
+          fetchBoard: async () => ({
+            ok: true,
+            service: '本机实时在线',
+            counts: { pending_review: 0, action_needed: 0, running: 0, completed: 0 },
+            cards: []
+          }),
+          orcaBin: 'fakeorca',
+          execPath: path.join(
+            tmpRoot,
+            'Fake.app',
+            'Contents',
+            'Frameworks',
+            'Orca Helper.app',
+            'Contents',
+            'MacOS',
+            'orca-helper'
+          )
+        })
+      },
+      { host }
+    )
+
+    const res = await worker.request('bridge.openNoticeTarget', {
+      id: 'auto:run-9:dispatch_failed',
+      chatId: 'bundle-chat-1'
+    })
+    assert.equal(res.ok, true, `expected jump to succeed via bundle-resolved CLI, got: ${res.message}`)
+
+    const calls = (await readFile(cliLog, 'utf8')).trim().split('\n')
+    assert.ok(
+      calls.some(
+        (line) =>
+          line.startsWith('bot chats open') &&
+          line.includes('--chat=bundle-chat-1') &&
+          line.includes('--bot=Chief')
+      ),
+      `expected bot chats open with resolved owner bot, got:\n${calls.join('\n')}`
+    )
+    await worker.deactivate()
+  } finally {
+    await rm(tmpRoot, { recursive: true, force: true })
+  }
+})
+
+test('defaultResolveChatOwnerBot finds owner by scanning bot list and bot chats', async () => {
+  const cliCalls: string[][] = []
+  const runOrcaCli: any = async (args: string[]) => {
+    cliCalls.push(args)
+    if (args[0] === 'bot' && args[1] === 'list') {
+      return {
+        ok: true,
+        result: {
+          bots: [
+            { id: 'bot-1', name: 'Bot-1', agent: 'dsh' },
+            { id: 'bot-2', name: 'Bot-2', agent: 'dsh' }
+          ]
+        }
+      }
+    }
+    if (args[0] === 'bot' && args[1] === 'chats') {
+      const botIdx = args.indexOf('--bot')
+      const botName = botIdx >= 0 ? args[botIdx + 1] : ''
+      const chats = botName === 'Bot-2'
+        ? [{ id: 'auto-chat-1' }, { id: 'other-chat' }]
+        : [{ id: 'other-chat' }]
+      return { ok: true, result: { bot: botName, chats } }
+    }
+    return { ok: true, result: {} }
+  }
+
+  const owner = await defaultResolveChatOwnerBot(runOrcaCli, 'auto-chat-1')
+  assert.equal(owner, 'Bot-2')
+  assert.equal(cliCalls.filter((c) => c[0] === 'bot' && c[1] === 'chats').length, 2)
+})
+
+test('defaultResolveChatOwnerBot returns null when bot list fails', async () => {
+  const runOrcaCli: any = async (args: string[]) => {
+    if (args[0] === 'bot' && args[1] === 'list') {
+      throw new Error('bot list unavailable')
+    }
+    return { ok: true, result: {} }
+  }
+  const owner = await defaultResolveChatOwnerBot(runOrcaCli, 'auto-chat-1')
+  assert.equal(owner, null)
+})
+

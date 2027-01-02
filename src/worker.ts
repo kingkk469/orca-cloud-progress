@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { watch, type FSWatcher } from 'node:fs'
+import { existsSync, watch, type FSWatcher } from 'node:fs'
 import { access, lstat, readFile, realpath } from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
@@ -29,6 +29,8 @@ export interface WorkerDeps {
   jobsPath?: string
   allowedRoot?: string
   orcaBin?: string
+  /** 覆盖 process.execPath（模拟 Orca Helper 深路径）供 CLI 二进制解析用 */
+  execPath?: string
   fetchBoard?: (url: string, signal: AbortSignal) => Promise<Record<string, any>>
   openInOs?: (resolvedPath: string, kind: 'dir' | 'file') => Promise<void>
   runOrcaCli?: (args: string[]) => Promise<Record<string, any>>
@@ -37,6 +39,7 @@ export interface WorkerDeps {
   pollIntervalMs?: number
   enableNoticesCli?: boolean
   noticesCacheMs?: number
+  resolveChatOwnerBot?: (chatSessionId: string) => Promise<string | null>
 }
 
 const PROJECT_BOT_ALIASES = new Set(['', 'project', 'worktree', 'session', 'workspace', '项目区'])
@@ -530,9 +533,86 @@ async function jumpToOriginWorkspaceOrChat(
 
 let activeCleanup: (() => void) | null = null
 
+export async function defaultResolveChatOwnerBot(
+  cliRunner: (args: string[]) => Promise<Record<string, any>>,
+  chatSessionId: string
+): Promise<string | null> {
+  const chatId = normalizeChatId(chatSessionId)
+  if (!chatId) return null
+  let botNames: string[] = []
+  try {
+    const list = await cliRunner(['bot', 'list', '--json'])
+    const bots = Array.isArray(list?.result?.bots) ? (list.result.bots as any[]) : []
+    botNames = bots
+      .map((b) => (typeof b?.name === 'string' ? b.name.trim() : ''))
+      .filter((n) => n.length > 0 && !PROJECT_BOT_ALIASES.has(n.toLowerCase()))
+  } catch {
+    return null
+  }
+  for (const botName of botNames) {
+    try {
+      const res = await cliRunner(['bot', 'chats', '--all', '--json', '--bot', botName])
+      const chats = Array.isArray(res?.result?.chats) ? (res.result.chats as any[]) : []
+      if (chats.some((c) => typeof c?.id === 'string' && c.id === chatId)) {
+        return botName
+      }
+    } catch {
+      // 继续查下一个 bot
+    }
+  }
+  return null
+}
+
+/**
+ * 把裸 CLI 名（'orca'）解析成真实可执行路径。GUI 从 Finder/Dock 启动时主进程
+ * PATH 只有 /usr/bin:/bin:/usr/sbin:/sbin，不含 Orca.app 内的 bin 目录，插件
+ * worker 继承该 PATH 会让所有 execFile('orca') ENOENT。这里从 worker 进程自身
+ * 的可执行文件位置向上找各级祖先目录下的 Resources/bin/<name>（祖先命中优先于
+ * 下面的 /Applications 兜底；若 ORCA_CLI_COMMAND 设了自定义裸名而某级祖先恰好
+ * 存在同名义可执行文件，理论上会先命中祖先那份——接受该理论撞名面），再兜底
+ * 用户与系统 /Applications 下的 Orca.app；带路径分隔符或绝对路径原样返回，
+ * 全找不到维持现行为（按 PATH 裸名查找）。
+ */
+export function resolveOrcaBinPath(
+  orcaBin: string,
+  opts?: { execPath?: string; exists?: (p: string) => boolean }
+): string {
+  const exists = opts?.exists ?? ((p: string) => existsSync(p))
+  const execPath = opts?.execPath ?? process.execPath
+  if (!orcaBin || orcaBin.includes('/') || path.isAbsolute(orcaBin)) return orcaBin
+  const candidates: string[] = []
+  let dir = path.dirname(path.resolve(execPath))
+  for (let depth = 0; depth < 6; depth++) {
+    candidates.push(path.join(dir, 'Resources', 'bin', orcaBin))
+    const parent = path.dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  const home = process.env.HOME ?? ''
+  if (home) candidates.push(path.join(home, 'Applications', 'Orca.app', 'Contents', 'Resources', 'bin', orcaBin))
+  candidates.push(path.join('/Applications', 'Orca.app', 'Contents', 'Resources', 'bin', orcaBin))
+  for (const candidate of candidates) {
+    try {
+      if (exists(candidate)) return candidate
+    } catch {
+      // 探测失败继续下一个候选
+    }
+  }
+  return orcaBin
+}
+
 export function createActivator(deps: WorkerDeps = {}) {
   return function activate(orca: OrcaWorkerApi): void {
-    const orcaBin = deps.orcaBin ?? process.env.ORCA_CLI_COMMAND ?? 'orca'
+    const orcaBinRaw = deps.orcaBin ?? process.env.ORCA_CLI_COMMAND ?? 'orca'
+    const orcaBin = resolveOrcaBinPath(orcaBinRaw, { execPath: deps.execPath })
+    if (orcaBin === orcaBinRaw && !orcaBinRaw.includes('/') && !path.isAbsolute(orcaBinRaw)) {
+      // 解析回退到裸名：多半是 worker 不在 Orca.app 内且 PATH 也没有 CLI，留一条诊断日志
+      try {
+        orca.log(`[cloud-progress] 未能在 Orca.app 内定位 CLI "${orcaBinRaw}"，按 PATH 查找；若「去查看」跳转失败请检查 PATH`)
+      } catch {
+        // 日志不可用时忽略
+      }
+    }
     const opener = deps.openInOs ?? defaultOpenInOs
     const cliRunner = deps.runOrcaCli ?? ((args: string[]) => defaultRunOrcaCli(orcaBin, args))
     const retryRunner = deps.runRetryJob ?? defaultRunRetryJob
@@ -540,6 +620,7 @@ export function createActivator(deps: WorkerDeps = {}) {
     const pollIntervalMs = deps.pollIntervalMs ?? 15000
     const enableNoticesCli = deps.enableNoticesCli ?? true
     const noticesCacheMs = deps.noticesCacheMs ?? 25_000
+    const resolveChatOwnerBot = deps.resolveChatOwnerBot ?? ((chatSessionId: string) => defaultResolveChatOwnerBot(cliRunner, chatSessionId))
 
     let lastDigest = ''
     let lastBoardOnline = false
@@ -983,7 +1064,16 @@ export function createActivator(deps: WorkerDeps = {}) {
       const workspaceName = String(input?.workspaceName || '').trim()
       const chatId = normalizeChatId(String(input?.chatId || ''))
       const terminalId = String(input?.terminalId || '').trim()
-      const originBot = String(input?.originBot || '').trim()
+      let originBot = String(input?.originBot || '').trim()
+
+      // 定时任务类通知无 originBot 字段：按 chatSessionId 反查 owner bot（bot list + bot chats 遍历）
+      if (chatId && !originBot) {
+        try {
+          originBot = (await resolveChatOwnerBot(chatId)) || ''
+        } catch {
+          originBot = ''
+        }
+      }
 
       if (terminalId && /^term_[A-Za-z0-9_-]{3,128}$/.test(terminalId)) {
         try {
@@ -1022,7 +1112,13 @@ export function createActivator(deps: WorkerDeps = {}) {
           // ignore
         }
       }
-      return { ok: false, message: '这条提醒没有关联可打开的窗口，可能已被清理' }
+      const why = [
+        chatId ? `chat ${chatId} 的 owner bot${originBot ? `（${originBot}）` : ''} 打不开或不存在` : null,
+        workspaceName ? `工作区「${workspaceName}」不在当前已打开列表中` : null
+      ]
+        .filter(Boolean)
+        .join('；')
+      return { ok: false, message: `这条提醒打不开：${why || '没有关联的 chat / 工作区信息'}` }
     })
 
     const settingsSub = orca.settings.onDidChange(() => {
